@@ -51,13 +51,13 @@
     "napi"
   ],
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-tools": "^0.2.0-rc.2",
+    "@deepseek-ai/cordis": "^4.2.0",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.1",
     "@deepseek-ai/schemastery": "^3.18.1"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-tools": "^0.2.0-rc.2",
+    "@deepseek-ai/cordis": "^4.2.0",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.1",
     "@deepseek-ai/schemastery": "^3.18.1",
     "@napi-rs/cli": "^3.0.0",
     "@types/node": "^22.0.0",

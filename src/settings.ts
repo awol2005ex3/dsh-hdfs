@@ -65,8 +65,12 @@ const DEFAULTS = {
  * 集群列表存成 JSON 字符串（`[{id,name,url,extraConfig}]`）——schemastery 的表单
  * 对「对象数组」的编辑体验差，JSON 文本域 + 面板里的「格式校验」按钮更实用。
  * 只有标记 `.volatile()` 的字段会进入「设置 → 插件」表单并被允许热改。
+ *
+ * 显式标注 `z<any>`：dsh-tools 依赖 `schemastery@~3.18`、本包解析到 `3.20`，两份副本
+ * 都声明全局 `Schemastery` 命名空间，推导出的类型无法被可移植地命名（TS2742）。
+ * 标注后 d.ts 只引用 `@deepseek-ai/schemastery` 的默认导出，不再指向嵌套副本。
  */
-export const HdfsConfigSchema = z.object({
+export const HdfsConfigSchema: z<any> = z.object({
   clusters: z.string().default(DEFAULTS.clusters).volatile().description(
     'HDFS 集群列表（JSON 数组）：[{"id":"prod","url":"hdfs://nn1:8020","extraConfig":"{}"}]。' +
     'extraConfig 可填 HA 参数（dfs.nameservices 等）与 Kerberos 参数' +

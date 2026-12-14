@@ -22,3 +22,4 @@ hdfs_ccache
 .e2e-cluster.local.json
 .box-*
 .agents
+/.openidea/
