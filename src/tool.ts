@@ -17,9 +17,10 @@ export function createHdfsTool(dispatch: RpcDispatch) {
   return defineTool({
     name: 'hdfs',
     description: [
-      'Operate HDFS clusters configured in the dsh-hdfs plugin (list/read/write/mkdir/rename/delete/chmod/acl/kerberos/search).',
+      'Operate HDFS clusters configured in the dsh-hdfs plugin (list/read/write/mkdir/rename/delete/chmod/acl/kerberos/search/du).',
       'Pass `endpoint` (one of: ' + RPC_ENDPOINTS.join(', ') + ') and `args` matching it.',
       'Examples: {endpoint:"list",args:{path:"/data"}} · {endpoint:"read",args:{path:"/data/a.csv",maxBytes:65536}} ·',
+      '{endpoint:"du",args:{path:"/data",depth:1}} (like `hdfs du`: total spaceConsumed/length/fileCount plus per-child breakdown sorted by size; depth 0 = total only, default 1, max 8) ·',
       '{endpoint:"findSpecialDirs",args:{patterns:[".Trash","staging"]}} · {endpoint:"clusters",args:{}} to list configured clusters.',
       'Omitting `cluster` uses the default cluster; Kerberos clusters login automatically via keytab from cluster config.',
     ].join(' '),
@@ -32,7 +33,7 @@ export function createHdfsTool(dispatch: RpcDispatch) {
       args: {
         type: 'object',
         additionalProperties: true,
-        description: 'Endpoint arguments (path, cluster, content, paths, permission, patterns, ...).',
+        description: 'Endpoint arguments (path, cluster, content, paths, permission, patterns, depth, maxEntries, ...).',
       },
       cluster: {
         type: 'string',

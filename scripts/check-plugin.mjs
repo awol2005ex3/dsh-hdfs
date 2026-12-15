@@ -144,6 +144,10 @@ check('工具 clusters 调用成功', toolOk.ok === true && toolOk.result.includ
 const toolBad = await tool.execute({ endpoint: 'list', args: { cluster: 'nope' } }, exec)
 check('工具错误 → ok:false + 错误消息', toolBad.ok === false && /集群 "nope" 不存在/.test(toolBad.result))
 
+// du 端点：参数校验先于网络访问（缺 path → 可读错误）
+const duMissingPath = await tool.execute({ endpoint: 'du', args: { cluster: 'test1' } }, exec)
+check('工具 du 缺 path → ok:false + 可读错误', duMissingPath.ok === false && /path 不能为空/.test(duMissingPath.result))
+
 // 信封畸形：HTTP 400
 const malformed = route('/api/hdfs/version')
 const badResp = await malformed.fetch(new Request('http://localhost/api/hdfs/version', {

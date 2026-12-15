@@ -60,6 +60,7 @@ export const RPC_ENDPOINTS = [
   'modifyAcl',
   'removeAcl',
   'findSpecialDirs',
+  'du',
   'kerberosLogin',
   'kerberosStatus',
   'upload',
@@ -200,6 +201,59 @@ export function createRpcDispatcher(
     )
   }
 
+  /** 是否 Kerberos 集群：extraConfig 同时含 principal 与 keytab（与 Rust kerberos_pair 一致）。 */
+  const isKerberosCluster = (cluster: HdfsCluster): boolean => {
+    try {
+      const extra = JSON.parse(cluster.extraConfig ?? '{}') as Record<string, unknown>
+      const principal = extra['dfs.namenode.kerberos.principal']
+      const keytab = extra['dfs.namenode.keytab.file']
+      return (
+        typeof principal === 'string' &&
+        principal.trim() !== '' &&
+        typeof keytab === 'string' &&
+        keytab.trim() !== ''
+      )
+    } catch {
+      return false
+    }
+  }
+
+  // 本进程内的 Kerberos 登录记忆：按 cluster.id 去重。
+  // ccache 文件在磁盘上 ≠ 本进程有有效 TGT（kerberosStatus 只查文件，会给虚假 ok），
+  // 所以宿主进程（含重启后）第一次访问 Kerberos 集群时必须在这里真登录一次。
+  const kerberosLogins = new Map<string, Promise<void>>()
+
+  const loginKerberos = (cluster: HdfsCluster, config: NativeHdfsConfig): Promise<void> => {
+    const existing = kerberosLogins.get(cluster.id)
+    if (existing) return existing
+    if (!native) return Promise.reject(new Error('dsh-hdfs 原生模块未加载'))
+    const pending = native
+      .kerberosLoginWithConfig(config)
+      .then((result) => {
+        if (!result.ok) throw new Error(result.message || `Kerberos 登录失败: ${cluster.id}`)
+      })
+      .catch((err) => {
+        kerberosLogins.delete(cluster.id)
+        throw err
+      })
+    kerberosLogins.set(cluster.id, pending)
+    return pending
+  }
+
+  const ensureKerberos = async (cluster: HdfsCluster, config: NativeHdfsConfig): Promise<void> => {
+    if (!isKerberosCluster(cluster)) return
+    await loginKerberos(cluster, config)
+  }
+
+  const reloginKerberos = async (cluster: HdfsCluster, config: NativeHdfsConfig): Promise<void> => {
+    kerberosLogins.delete(cluster.id)
+    await loginKerberos(cluster, config)
+  }
+
+  /** GSS/SASL 类失败通常是票据过期，重登一次即可。 */
+  const isGssFailure = (message: string): boolean =>
+    /GSS|SASL|BAD_MECH|BAD_BINDINGS|NO_CONTEXT|Kerberos|ccache/i.test(message)
+
   return async function dispatch(endpoint, args): Promise<RpcResult> {
     if (CLUSTER_FREE.has(endpoint)) {
       switch (endpoint) {
@@ -232,7 +286,8 @@ export function createRpcDispatcher(
     }
     const config = nativeConfig(cluster)
 
-    try {
+    // 端点业务逻辑抽成函数，便于 GSS 失败时重登一次后重试。
+    const run = async (): Promise<RpcResult> => {
       switch (endpoint) {
         case 'ping':
           return ok({ cluster: cluster.id, ok: await native.ping(config) })
@@ -317,6 +372,21 @@ export function createRpcDispatcher(
           )
         }
 
+        case 'du': {
+          const path = str(args, 'path')
+          if (!path) throw new Error('path 不能为空')
+          return ok(
+            await native.du(
+              config,
+              path,
+              Math.floor(num(args, 'depth', 1)),
+              Math.floor(num(args, 'maxEntries', 200)),
+              Math.floor(num(args, 'concurrency', 8)),
+              Math.floor(num(args, 'maxVisited', 2000)),
+            ),
+          )
+        }
+
         case 'kerberosLogin':
           return ok(await native.kerberosLoginWithConfig(config))
 
@@ -394,7 +464,31 @@ export function createRpcDispatcher(
         default:
           return failure(new Error(`unknown endpoint ${endpoint}`))
       }
+    }
+
+    // Kerberos 集群：宿主进程（含重启后）首次访问时自动登录一次；
+    // kerberosLogin 端点本身不再预登录。
+    if (endpoint !== 'kerberosLogin') {
+      try {
+        await ensureKerberos(cluster, config)
+      } catch (err) {
+        return failure(err)
+      }
+    }
+
+    try {
+      return await run()
     } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      // 进程内 TGT 过期或被清理：重新登录后重试一次
+      if (endpoint !== 'kerberosLogin' && isKerberosCluster(cluster) && isGssFailure(message)) {
+        try {
+          await reloginKerberos(cluster, config)
+          return await run()
+        } catch (err2) {
+          return failure(err2)
+        }
+      }
       return failure(err)
     }
   }

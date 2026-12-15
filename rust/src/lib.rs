@@ -22,8 +22,8 @@ mod types;
 
 use crate::kerberos::{kerberos_login, kerberos_status};
 use crate::types::{
-    FindDirsResult, HdfsAcl, HdfsAclEntry, HdfsConfig, HdfsFile, HdfsFileContent, KerberosLoginResult,
-    KerberosStatus, ListResult,
+    DuEntry, DuResult, FindDirsResult, HdfsAcl, HdfsAclEntry, HdfsConfig, HdfsFile, HdfsFileContent,
+    KerberosLoginResult, KerberosStatus, ListResult,
 };
 
 /// 从 `extra_config` JSON 解析出 hdfs-native 需要的 `HashMap<String, String>`。
@@ -730,6 +730,175 @@ pub async fn find_special_dirs(
                 }
             }
         }
+    }
+
+    Ok(result)
+}
+
+/// 类比 `hdfs du`：直接复用 hdfs-native 的 `get_content_summary` 做核心统计。
+///
+/// - `total`：`Client::get_content_summary` 的返回值（NameNode 端递归汇总，
+///   `spaceConsumed` 含副本/纠删码开销，等价 `hdfs du -s`），只发一次 RPC。
+/// - `entries`：仅在 `depth > 0` 时，用 hdfs-native 逐层 `list_status` +
+///   `get_content_summary` 展开明细，按 `spaceConsumed` 降序，最多 `maxEntries` 条。
+/// - 是否为目录由 ContentSummary 的 `directory_count > 0` 判定，省去额外 stat。
+#[napi]
+pub async fn du(
+    config: HdfsConfig,
+    path: String,
+    depth: i64,
+    max_entries: i64,
+    concurrency: i64,
+    max_visited: i64,
+) -> Result<DuResult> {
+    let client = build_client(&config).map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
+    let root = normalize_path(&path);
+    let depth = depth.clamp(0, 8) as usize;
+    let max_entries = max_entries.clamp(1, 5000) as usize;
+    let concurrency = concurrency.clamp(1, 32) as usize;
+    let max_visited = max_visited.clamp(1, 100_000) as usize;
+    // 单层子项硬上限：防止超大目录一次派发海量 ContentSummary RPC。
+    let child_cap = max_entries.saturating_mul(10).clamp(100, 20_000);
+
+    let total = client
+        .get_content_summary(&root)
+        .await
+        .map_err(|e| Error::new(Status::GenericFailure, format!("summary {}: {e}", root)))?;
+    let is_dir = total.directory_count > 0;
+    let root_name = Path::new(&root)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("/")
+        .to_string();
+
+    let mut result = DuResult {
+        path: root.clone(),
+        depth: depth as i64,
+        total: DuEntry {
+            name: root_name,
+            path: root.clone(),
+            is_dir,
+            depth: 0,
+            length: total.length as i64,
+            space_consumed: total.space_consumed as i64,
+            file_count: total.file_count as i64,
+            directory_count: total.directory_count as i64,
+        },
+        entries: Vec::new(),
+        visited: 0,
+        truncated: false,
+        errors: Vec::new(),
+    };
+
+    if depth == 0 || !is_dir {
+        return Ok(result);
+    }
+
+    let client_ref = &client;
+    let mut frontier: Vec<String> = vec![root];
+    let mut level: usize = 0;
+
+    while level < depth && !frontier.is_empty() {
+        level += 1;
+        let level_now = level;
+
+        // 1) 并发列出本层目录的子项
+        let mut list_stream = futures_util::stream::iter(frontier.into_iter().map(move |dir| async move {
+            let res = client_ref.list_status(&dir, false).await;
+            (dir, res)
+        }))
+        .buffer_unordered(concurrency);
+
+        let mut children: Vec<(String, bool, i64, usize)> = Vec::new();
+        let mut reached_budget = false;
+        while let Some((dir, res)) = list_stream.next().await {
+            if result.visited as usize >= max_visited {
+                result.truncated = true;
+                reached_budget = true;
+                break;
+            }
+            result.visited += 1;
+            match res {
+                Ok(files) => {
+                    for f in files.iter() {
+                        if children.len() >= child_cap {
+                            result.truncated = true;
+                            break;
+                        }
+                        children.push((f.path.replace('\\', "/"), f.isdir, f.length as i64, level_now));
+                    }
+                }
+                Err(e) => {
+                    if result.errors.len() < 20 {
+                        result.errors.push(format!("{dir}: {e}"));
+                    }
+                }
+            }
+        }
+        if reached_budget {
+            break;
+        }
+
+        // 2) 对子项取 ContentSummary（真实占用），生成明细并推进下一层
+        let mut next_frontier: Vec<String> = Vec::new();
+        let mut summary_stream = futures_util::stream::iter(children.into_iter().map(
+            move |(child, is_dir, listed_len, lvl)| async move {
+                let summary = client_ref.get_content_summary(&child).await;
+                (child, is_dir, listed_len, lvl, summary)
+            },
+        ))
+        .buffer_unordered(concurrency);
+        while let Some((child, is_dir, listed_len, lvl, summary)) = summary_stream.next().await {
+            let name = Path::new(&child)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_string();
+            let entry = match summary {
+                Ok(cs) => DuEntry {
+                    name,
+                    path: child.clone(),
+                    is_dir,
+                    depth: lvl as i64,
+                    length: cs.length as i64,
+                    space_consumed: cs.space_consumed as i64,
+                    file_count: cs.file_count as i64,
+                    directory_count: cs.directory_count as i64,
+                },
+                Err(e) => {
+                    if result.errors.len() < 20 {
+                        result.errors.push(format!("{child}: {e}"));
+                    }
+                    // 摘要失败时退回 list 里的长度，明细不整行丢失
+                    DuEntry {
+                        name,
+                        path: child.clone(),
+                        is_dir,
+                        depth: lvl as i64,
+                        length: listed_len,
+                        space_consumed: listed_len,
+                        file_count: 0,
+                        directory_count: 0,
+                    }
+                }
+            };
+            result.entries.push(entry);
+            if is_dir && lvl < depth {
+                next_frontier.push(child);
+            }
+        }
+        frontier = next_frontier;
+    }
+
+    result.entries.sort_by(|a, b| {
+        b.space_consumed
+            .cmp(&a.space_consumed)
+            .then_with(|| b.length.cmp(&a.length))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    if result.entries.len() > max_entries {
+        result.entries.truncate(max_entries);
+        result.truncated = true;
     }
 
     Ok(result)

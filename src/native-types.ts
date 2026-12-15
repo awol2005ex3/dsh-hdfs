@@ -95,6 +95,35 @@ export interface KerberosLoginResult {
   message: string
 }
 
+/** `du` 统计出的单个路径占用信息（类比 `hdfs du` 的一行）。 */
+export interface DuEntry {
+  name: string
+  path: string
+  isDir: boolean
+  /** 相对 du 起点的层级（根为 0） */
+  depth: number
+  /** 逻辑大小：文件长度之和 */
+  length: number
+  /** 实际占用空间：含副本/纠删码开销 */
+  spaceConsumed: number
+  fileCount: number
+  directoryCount: number
+}
+
+/** `du` 端点结果：总量 + 指定深度内的明细（按 spaceConsumed 降序）。 */
+export interface DuResult {
+  path: string
+  /** 实际展开的最大深度（0 表示只统计总量） */
+  depth: number
+  total: DuEntry
+  entries: DuEntry[]
+  /** 已 list 的目录数 */
+  visited: number
+  /** 是否因条目/访问上限而未完整展开 */
+  truncated: boolean
+  errors: string[]
+}
+
 /** 一次「列出目录」的结果。 */
 export interface ListResult {
   path: string
@@ -132,6 +161,14 @@ export interface DshHdfsNative {
     maxResults: number,
     showContentSummary: boolean,
   ): Promise<FindDirsResult>
+  du(
+    config: HdfsConfig,
+    path: string,
+    depth: number,
+    maxEntries: number,
+    concurrency: number,
+    maxVisited: number,
+  ): Promise<DuResult>
   ping(config: HdfsConfig): Promise<boolean>
   // 结构化文件预览（ORC / Parquet / Avro）：复杂结构一律返回 JSON 字符串
   orcFileMeta(config: HdfsConfig, path: string): Promise<string>

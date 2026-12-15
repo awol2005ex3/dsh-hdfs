@@ -13,7 +13,7 @@ DeepSeek Harness (dsh) 插件：**在 dsh 里浏览与操作 HDFS**。Rust (napi
 | 分类 | 端点（agent 工具 `hdfs` 的 `endpoint` 同名） |
 |---|---|
 | 连接 | `version` `clusters` `ping` `kerberosLogin` `kerberosStatus` |
-| 浏览 | `list` `status` `read` `findSpecialDirs` |
+| 浏览 | `list` `status` `read` `findSpecialDirs` `du` |
 | 写入 | `write` `upload` `download` `mkdirs` `createEmpty` `rename` |
 | 管理 | `delete` `chmod` `getAcl` `modifyAcl` `removeAcl` |
 
@@ -71,6 +71,7 @@ npx @deepseek-ai/dsh plugin --profile web add .
 列出 HDFS 根目录          → hdfs {endpoint:"list", args:{path:"/"}}
 读一个文件的前 64KB       → hdfs {endpoint:"read", args:{path:"/tmp/a.csv", maxBytes:65536}}
 找全集群的 .Trash 目录     → hdfs {endpoint:"findSpecialDirs", args:{patterns:[".Trash","staging"]}}
+统计目录占用（类比 du）    → hdfs {endpoint:"du", args:{path:"/data", depth:1}}
 Kerberos 登录             → hdfs {endpoint:"kerberosLogin"}
 ```
 

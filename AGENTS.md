@@ -155,3 +155,8 @@ k5sprt64 里二次 `k5_key_register()`，触发 MIT krb5 `src/util/support/threa
 `build:native` 曾误用 `--output`，napi v3 只认 `--output-dir`（`-o`），报
 `Unsupported option name`。手动全路径命令能跑通不代表 npm 脚本没问题——
 发布前务必实跑一次 `npm run build:native`。
+
+宿主半分发器（`src/rpc.ts`）已对 Kerberos 集群做懒登录：每个宿主进程首次访问该类集群时
+自动调用原生 `kerberosLoginWithConfig`，GSS/SASL 失败会重登一次并重试端点；`kerberosLogin`
+端点本身不预登录。因此重启宿主后 agent 工具无需手动登录，但 TS 代码改动仍需重启宿主生效。
+

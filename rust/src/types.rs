@@ -132,6 +132,42 @@ pub struct KerberosStatus {
     pub message: String,
 }
 
+/// `du` 统计出的单个路径占用信息（类比 `hdfs du` 的一行）。
+#[napi(object)]
+#[derive(Debug, Clone, Serialize)]
+pub struct DuEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    /// 相对 `du` 起点的层级（根为 0）
+    pub depth: i64,
+    /// 逻辑大小：文件长度之和（ContentSummary.length）
+    pub length: i64,
+    /// 实际占用空间：含副本/纠删码开销（ContentSummary.spaceConsumed）
+    pub space_consumed: i64,
+    pub file_count: i64,
+    pub directory_count: i64,
+}
+
+/// `du` 端点结果：总量 + 指定深度内的明细（按 spaceConsumed 降序）。
+#[napi(object)]
+#[derive(Debug, Clone, Serialize)]
+pub struct DuResult {
+    pub path: String,
+    /// 实际展开的最大深度（0 表示只统计总量）
+    pub depth: i64,
+    /// 目标路径本身的汇总（ContentSummary）
+    pub total: DuEntry,
+    /// 子项明细，按 spaceConsumed 降序，最多 maxEntries 条
+    pub entries: Vec<DuEntry>,
+    /// 已 list 的目录数
+    pub visited: i64,
+    /// 是否因条目/访问上限而未完整展开
+    pub truncated: bool,
+    /// 前若干条错误信息
+    pub errors: Vec<String>,
+}
+
 /// 一次「列出目录」的结果。
 #[napi(object)]
 #[derive(Debug, Clone, Serialize)]
